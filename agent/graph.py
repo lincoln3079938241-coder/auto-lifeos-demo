@@ -5,7 +5,7 @@ from langgraph.graph import END, START, StateGraph
 from agent.state import AgentState
 from agent.routes import route_execution, route_first_confirmation, route_intent, route_second_confirmation, route_validation
 from agent.nodes.confirmation import collect_actual_consumption, wait_first_confirmation, wait_second_confirmation
-from agent.nodes.execution import execute_inventory_transaction, write_audit_log, write_diet_record
+from agent.nodes.execution import execute_inventory_transaction, replay_confirmed_execution
 from agent.nodes.fallback import fallback_handler, final_response, inventory_query_response
 from agent.nodes.generation import generate_plan
 from agent.nodes.guardrails import deterministic_guard
@@ -32,8 +32,6 @@ def build_graph():
     graph.add_node("collect_actual_consumption", collect_actual_consumption)
     graph.add_node("wait_second_confirmation", wait_second_confirmation)
     graph.add_node("execute_inventory_transaction", execute_inventory_transaction)
-    graph.add_node("write_diet_record", write_diet_record)
-    graph.add_node("write_audit_log", write_audit_log)
     graph.add_node("fallback_handler", fallback_handler)
     graph.add_node("inventory_query_response", inventory_query_response)
     graph.add_node("final_response", final_response)
@@ -51,9 +49,7 @@ def build_graph():
     graph.add_conditional_edges("wait_first_confirmation", route_first_confirmation, {"accepted": "collect_actual_consumption", "rejected": "fallback_handler", "wait": "final_response"})
     graph.add_edge("collect_actual_consumption", "wait_second_confirmation")
     graph.add_conditional_edges("wait_second_confirmation", route_second_confirmation, {"accepted": "execute_inventory_transaction", "rejected": "fallback_handler", "wait": "final_response"})
-    graph.add_conditional_edges("execute_inventory_transaction", route_execution, {"written": "write_diet_record", "fallback": "fallback_handler"})
-    graph.add_edge("write_diet_record", "write_audit_log")
-    graph.add_edge("write_audit_log", "final_response")
+    graph.add_conditional_edges("execute_inventory_transaction", route_execution, {"written": "final_response", "fallback": "fallback_handler"})
     graph.add_edge("fallback_handler", "final_response")
     graph.add_edge("inventory_query_response", "final_response")
     graph.add_edge("final_response", END)
@@ -64,4 +60,9 @@ agent_graph = build_graph()
 
 
 def run_agent(state: AgentState) -> AgentState:
-    return agent_graph.invoke(state)  # type: ignore[return-value]
+    replay = replay_confirmed_execution(state)
+    if replay is not None:
+        return replay  # type: ignore[return-value]
+    return agent_graph.invoke({
+        **state, "transaction_id": None, "transaction_replayed": False, "error": None, "final_message": "",
+    })  # type: ignore[return-value]

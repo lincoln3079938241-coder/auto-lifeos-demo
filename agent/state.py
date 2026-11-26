@@ -17,9 +17,12 @@ class AgentState(TypedDict, total=False):
     validation_errors: list[str]
     warnings: list[str]
     first_confirmation: bool | None
+    first_confirmed_plan_id: str | None
+    confirmation_reset_reason: str | None
     actual_consumption: list[dict[str, Any]]
     second_confirmation: bool | None
     transaction_id: str | None
+    transaction_replayed: bool
     audit_events: list[dict[str, Any]]
     retry_count: int
     current_node: str

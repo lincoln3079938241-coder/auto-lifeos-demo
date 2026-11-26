@@ -110,19 +110,23 @@ def delete_knowledge(session: Session, knowledge_id: int) -> None:
         session.delete(row); session.commit()
 
 
-def save_meal_plan(session: Session, user_id: str, query: str, plan_id: str, plan_json: str, status: str = "proposed") -> None:
+def save_meal_plan(session: Session, user_id: str, query: str, plan_id: str, plan_json: str,
+                   status: str = "proposed", *, commit: bool = True) -> None:
     row = session.get(MealPlanRecord, plan_id)
     if row:
         row.status = status; row.plan_json = plan_json
     else:
         session.add(MealPlanRecord(id=plan_id, user_id=user_id, query=query, plan_json=plan_json, status=status))
-    session.commit()
+    if commit:
+        session.commit()
 
 
-def save_diet_record(session: Session, user_id: str, plan_id: str, consumption: list[dict[str, Any]], nutrition: dict[str, Any]) -> None:
+def save_diet_record(session: Session, user_id: str, plan_id: str, consumption: list[dict[str, Any]],
+                     nutrition: dict[str, Any], *, commit: bool = True) -> None:
     session.add(DietRecord(user_id=user_id, meal_plan_id=plan_id, consumption_json=json.dumps(consumption, ensure_ascii=False),
                            estimated_nutrition_json=json.dumps(nutrition, ensure_ascii=False)))
-    session.commit()
+    if commit:
+        session.commit()
 
 
 def append_audit(session: Session, session_id: str, user_id: str, event_type: str, node_name: str, payload: Any) -> None:

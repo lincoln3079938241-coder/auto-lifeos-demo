@@ -1,0 +1,156 @@
+[
+  {
+    "scenario": "confirmation_replay",
+    "steps": [
+      {
+        "step": "initial",
+        "stock_g": 1500.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      },
+      {
+        "step": "first_confirmation",
+        "stock_g": 1500.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      },
+      {
+        "step": "commit",
+        "stock_g": 1320.0,
+        "transactions": 1,
+        "meal_plans": 1,
+        "diet_records": 1,
+        "commit_audits": 1
+      },
+      {
+        "step": "replay",
+        "stock_g": 1320.0,
+        "transactions": 1,
+        "meal_plans": 1,
+        "diet_records": 1,
+        "commit_audits": 1
+      },
+      {
+        "step": "undo",
+        "stock_g": 1500.0,
+        "transactions": 1,
+        "meal_plans": 1,
+        "diet_records": 1,
+        "commit_audits": 1
+      },
+      {
+        "step": "replay_after_undo",
+        "stock_g": 1500.0,
+        "transactions": 1,
+        "meal_plans": 1,
+        "diet_records": 1,
+        "commit_audits": 1
+      }
+    ],
+    "checks": {
+      "expected_stock_at_each_step": true,
+      "same_transaction_on_retry": true,
+      "one_execution_record": true,
+      "reversed_confirmation_rejected": true
+    }
+  },
+  {
+    "scenario": "mixed_unit_overdraw",
+    "steps": [
+      {
+        "step": "first_confirmation",
+        "stock_g": 1500.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      },
+      {
+        "step": "blocked_overdraw",
+        "stock_g": 1500.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      }
+    ],
+    "checks": {
+      "expected_stock_at_each_step": true,
+      "insufficient_stock_reported": true,
+      "no_execution_records": true
+    }
+  },
+  {
+    "scenario": "stale_confirmation",
+    "steps": [
+      {
+        "step": "first_confirmation",
+        "stock_g": 1500.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      },
+      {
+        "step": "stock_changed",
+        "stock_g": 1.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      },
+      {
+        "step": "revised_plan",
+        "stock_g": 1.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      }
+    ],
+    "checks": {
+      "expected_stock_at_each_step": true,
+      "new_plan_requires_confirmation": true,
+      "no_execution_records": true
+    }
+  },
+  {
+    "scenario": "write_failure_retry",
+    "steps": [
+      {
+        "step": "first_confirmation",
+        "stock_g": 1500.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      },
+      {
+        "step": "write_failed",
+        "stock_g": 1500.0,
+        "transactions": 0,
+        "meal_plans": 0,
+        "diet_records": 0,
+        "commit_audits": 0
+      },
+      {
+        "step": "retry_committed",
+        "stock_g": 1320.0,
+        "transactions": 1,
+        "meal_plans": 1,
+        "diet_records": 1,
+        "commit_audits": 1
+      }
+    ],
+    "checks": {
+      "expected_stock_at_each_step": true,
+      "failure_reported": true,
+      "all_writes_rolled_back": true,
+      "retry_committed_once": true
+    }
+  }
+]

@@ -5,6 +5,16 @@ from agent.nodes.shared import update_with_audit
 
 def wait_first_confirmation(state: dict) -> dict:
     answer = state.get("first_confirmation")
+    plan_id = state["proposed_plan"]["plan_id"]
+    confirmed_plan_id = state.get("first_confirmed_plan_id")
+    if answer is True and confirmed_plan_id != plan_id:
+        if confirmed_plan_id is not None or state.get("second_confirmation") is not None:
+            reason = "确认信息与当前方案不匹配，请重新确认。"
+            return update_with_audit(state, "wait_first_confirmation", reason, first_confirmation=None,
+                                     first_confirmed_plan_id=None, actual_consumption=[],
+                                     second_confirmation=None, confirmation_reset_reason=reason)
+        return update_with_audit(state, "wait_first_confirmation", "用户接受方案",
+                                 first_confirmed_plan_id=plan_id, confirmation_reset_reason=None)
     detail = "等待用户确认方案" if answer is None else ("用户接受方案" if answer else "用户拒绝方案")
     return update_with_audit(state, "wait_first_confirmation", detail)
 

@@ -18,6 +18,10 @@ def validate_generated_plan(state: dict) -> dict:
 
 
 def plan_revision(state: dict) -> dict:
+    reason = state.get("confirmation_reset_reason")
+    if state.get("first_confirmation") is True:
+        reason = "原方案已失效，已生成新方案，请重新确认。"
     return update_with_audit(state, "plan_revision", "根据校验错误重新生成", retry_count=state.get("retry_count", 0) + 1,
-                             proposed_plan={})
+                             proposed_plan={}, first_confirmation=None, first_confirmed_plan_id=None,
+                             actual_consumption=[], second_confirmation=None, confirmation_reset_reason=reason)
 

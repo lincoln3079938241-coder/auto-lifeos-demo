@@ -1,33 +1,56 @@
 from __future__ import annotations
 
-from database.repositories import save_diet_record, save_meal_plan
-from database.session import get_session
-from database.transactions import execute_deduction
+import logging
+
 from agent.nodes.shared import update_with_audit
+from database.session import get_session
+from database.transactions import InventoryTransactionError, execute_confirmed_meal, get_existing_execution
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _both_confirmed(state: dict) -> bool:
+    return state.get("first_confirmation") is True and state.get("second_confirmation") is True
+
+
+def replay_confirmed_execution(state: dict) -> dict | None:
+    """Read a settled execution before inventory validation could replan a retry."""
+    if not _both_confirmed(state) or not state.get("proposed_plan") or not state.get("actual_consumption"):
+        return None
+    try:
+        with get_session() as session:
+            transaction_id = get_existing_execution(
+                session, state["user_id"], state["proposed_plan"], state["actual_consumption"]
+            )
+    except InventoryTransactionError as exc:
+        return dict(state, transaction_id=None, transaction_replayed=False, current_node="final_response",
+                    error=str(exc), final_message=f"流程未执行：{exc}")
+    if transaction_id is None:
+        return None
+    return dict(state, transaction_id=transaction_id, transaction_replayed=True, current_node="final_response",
+                error=None, final_message=f"重复确认已返回原库存事务：{transaction_id}。")
 
 
 def execute_inventory_transaction(state: dict) -> dict:
-    if not (state.get("first_confirmation") and state.get("second_confirmation")):
-        return update_with_audit(state, "execute_inventory_transaction", "确认不足，拒绝扣减", error="缺少两阶段确认")
+    node = "execute_inventory_transaction"
+    if not _both_confirmed(state):
+        return update_with_audit(state, node, "确认不足，拒绝扣减", error="缺少两阶段确认",
+                                 transaction_id=None)
+    plan = state["proposed_plan"]
+    if state.get("first_confirmed_plan_id") != plan["plan_id"]:
+        return update_with_audit(state, node, "确认信息与当前方案不匹配", error="当前方案需要重新确认",
+                                 transaction_id=None)
     try:
         with get_session() as session:
-            transaction_id = execute_deduction(session, state["user_id"], state["proposed_plan"]["plan_id"], state["actual_consumption"])
-        return update_with_audit(state, "execute_inventory_transaction", "数据库事务已扣减库存", transaction_id=transaction_id)
-    except Exception as exc:
-        return update_with_audit(state, "execute_inventory_transaction", "库存事务回滚", error=str(exc))
-
-
-def write_diet_record(state: dict) -> dict:
-    if not state.get("transaction_id"):
-        return update_with_audit(state, "write_diet_record", "未写入饮食记录：没有成功事务")
-    nutrition = {key: state["proposed_plan"][key] for key in ["calories_kcal", "protein_g", "carbs_g", "fat_g"]}
-    with get_session() as session:
-        save_meal_plan(session, state["user_id"], state["raw_query"], state["proposed_plan"]["plan_id"],
-                       __import__("json").dumps(state["proposed_plan"], ensure_ascii=False), status="executed")
-        save_diet_record(session, state["user_id"], state["proposed_plan"]["plan_id"], state["actual_consumption"], nutrition)
-    return update_with_audit(state, "write_diet_record", "饮食记录与方案已保存")
-
-
-def write_audit_log(state: dict) -> dict:
-    return update_with_audit(state, "write_audit_log", "关键节点审计日志已持久化", event_type="flow_complete")
-
+            transaction_id, replayed = execute_confirmed_meal(
+                session, state["session_id"], state["user_id"], state["raw_query"], plan, state["actual_consumption"]
+            )
+    except InventoryTransactionError as exc:
+        return update_with_audit(state, node, "餐单执行事务回滚", error=str(exc), transaction_id=None)
+    except Exception:
+        LOGGER.exception("Confirmed meal transaction failed")
+        return update_with_audit(state, node, "餐单执行事务回滚",
+                                 error="库存和饮食记录未能保存，请稍后重试", transaction_id=None)
+    detail = "重复确认返回原库存事务" if replayed else "库存和饮食记录已在同一事务中提交"
+    return update_with_audit(state, node, detail, persist=False, transaction_id=transaction_id,
+                             transaction_replayed=replayed, error=None)

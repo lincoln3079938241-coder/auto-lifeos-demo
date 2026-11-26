@@ -27,7 +27,10 @@ def fallback_handler(state: dict) -> dict:
 
 def final_response(state: dict) -> dict:
     if state.get("transaction_id"):
-        message = f"已完成两阶段确认和库存扣减，事务编号：{state['transaction_id']}。"
+        if state.get("transaction_replayed"):
+            message = f"重复确认已返回原库存事务：{state['transaction_id']}。"
+        else:
+            message = f"库存和饮食记录已提交，事务编号：{state['transaction_id']}。"
     elif state.get("proposed_plan") and state.get("first_confirmation") is None:
         message = "方案已生成，请先确认；未确认前不会扣减库存。"
     elif state.get("proposed_plan") and state.get("second_confirmation") is None:

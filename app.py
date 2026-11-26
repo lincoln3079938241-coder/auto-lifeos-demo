@@ -26,7 +26,7 @@ from database.seed import ALIASES, DEMO_USER_ID, FOODS
 from database.session import get_session
 from database.transactions import InventoryTransactionError, undo_transaction
 from rag.retriever import retrieve
-from services.experiments import PROMPTS, run_synthetic_experiment, summarize_results
+from services.experiments import run_workflow_evaluation
 from services.inventory_editor import (
     ExistingInventoryItem,
     InventoryInputError,
@@ -126,9 +126,7 @@ NODE_LABELS = {
     "wait_first_confirmation": "等待你确认方案",
     "collect_actual_consumption": "记录实际使用量",
     "wait_second_confirmation": "等待你确认实际用量",
-    "execute_inventory_transaction": "更新演示库存",
-    "write_diet_record": "保存本次使用记录",
-    "write_audit_log": "保存执行过程",
+    "execute_inventory_transaction": "提交库存更新和使用记录",
     "fallback_handler": "换用备用推荐方式",
     "inventory_query_response": "整理演示库存",
     "final_response": "完成本次操作",
@@ -459,6 +457,8 @@ def start_page() -> None:
             st.rerun()
 
     elif state.get("proposed_plan") and state.get("first_confirmation") is not True:
+        if reason := state.get("confirmation_reset_reason"):
+            st.warning(reason)
         recommendation_card(state)
         st.markdown('<div class="compact-note">确认方案不会立即修改库存，下一步还会让你确认实际使用量。</div>', unsafe_allow_html=True)
         confirm, replace = st.columns(2)
@@ -477,13 +477,15 @@ def start_page() -> None:
     elif state.get("first_confirmation") is True and not state.get("transaction_id"):
         st.header("实际用了多少食材？")
         st.write("你可以按照实际情况修改数量。只有下一步再次确认后，演示库存才会更新。")
+        if error := state.get("error"):
+            st.warning(f"库存未更新。{error}")
         usages = actual_usage_editor(state)
         st.markdown(
             '<div class="compact-note"><b>这是第二次确认。</b>点击后才会更新当前会话的演示库存。</div>',
             unsafe_allow_html=True,
         )
         update, back = st.columns(2)
-        if update.button("确认并更新演示库存", type="primary", use_container_width=True):
+        if update.button("确认并更新演示库存", type="primary", disabled=not usages, use_container_width=True):
             try:
                 run_current_agent(actual_consumption=usages, second_confirmation=True)
                 st.rerun()
@@ -907,49 +909,49 @@ def project_page() -> None:
             metrics[1].metric("重新寻找方案", state.get("retry_count", 0))
             metrics[2].metric("未通过检查", len(state.get("validation_errors", [])))
 
-    with st.expander("两种推荐方式对比（Prompt A/B）"):
-        st.caption("这是 synthetic/sample 规则模拟，不是真实用户实验，不代表满意度、留存、转化率或业务收益。")
-        if st.button("运行两种推荐方式对比", type="primary", key="run_experiment"):
-            with st.spinner("正在运行 40 次虚拟案例检查……"):
-                st.session_state.ab_results = run_synthetic_experiment()
-        if results := st.session_state.get("ab_results"):
-            summary = pd.DataFrame(summarize_results(results)).rename(
-                columns={
-                    "variant": "方式",
-                    "cases": "虚拟案例数",
-                    "pydantic_parse_rate": "结构读取成功率",
-                    "validation_pass_rate": "规则检查通过率",
-                    "hallucinated_food_count": "不存在的食材数",
-                    "avg_retry_count": "平均重新推荐次数",
-                    "avg_latency_ms": "平均耗时(ms)",
-                    "needs_clarification_count": "需要补充说明",
-                    "executable_rate": "可执行率",
-                }
-            )
-            st.dataframe(summary, use_container_width=True, hide_index=True)
-        else:
-            st.caption("点击上方按钮后显示两种方式在虚拟案例中的检查结果。")
-        st.markdown("**Prompt 原文**")
-        st.code(f"方式 A：{PROMPTS['A']}\n\n方式 B：{PROMPTS['B']}")
+    with st.expander("工作流回归评测"):
+        st.caption("在独立的样例数据库中执行真实 Agent 流程，并读取库存和记录。评测不会改变当前会话的库存。")
+        if st.button("运行四个回归场景", type="primary", key="run_experiment"):
+            with st.spinner("正在执行确认、重试、拦截与回滚场景……"):
+                st.session_state.workflow_results = run_workflow_evaluation()
+        if results := st.session_state.get("workflow_results"):
+            scenarios = {
+                "confirmation_replay": "双确认、重复请求与撤销",
+                "mixed_unit_overdraw": "混合单位用量超额拦截",
+                "stale_confirmation": "库存变化后重新确认",
+                "write_failure_retry": "数据库写入失败与重试",
+            }
+            steps = {
+                "initial": "初始库存", "first_confirmation": "确认方案", "commit": "扣减库存",
+                "replay": "重复请求", "undo": "撤销", "replay_after_undo": "撤销后重试",
+                "blocked_overdraw": "阻止超额", "stock_changed": "修改库存", "revised_plan": "替换方案",
+                "write_failed": "写入失败", "retry_committed": "重试提交",
+            }
+            by_name = {row["scenario"]: row for row in results}
+            passed = sum(all(row["checks"].values()) for row in results)
+            st.metric("场景通过", f"{passed} / {len(results)}")
+            selected = st.selectbox("查看场景", list(by_name), format_func=scenarios.__getitem__)
+            selected_result = by_name[selected]
+            st.write("检查通过" if all(selected_result["checks"].values()) else "存在未通过的检查")
+            table = pd.DataFrame(selected_result["steps"])
+            table["step"] = table["step"].map(steps)
+            st.dataframe(table.rename(columns={
+                "step": "步骤", "stock_g": "鸡胸肉库存（g）", "transactions": "库存事务",
+                "meal_plans": "餐单", "diet_records": "饮食记录", "commit_audits": "完成审计",
+            }), use_container_width=True, hide_index=True)
+        st.code("python -m services.experiments", language="bash")
 
     with st.expander("工程测试"):
-        checks = pd.DataFrame(
-            [
-                {"检查范围": "主项目自动化测试", "最近验证": "27 passed"},
-                {"检查范围": "公开版自动化测试", "最近验证": "61 passed"},
-                {"检查范围": "公开网站", "最近验证": "匿名访问、桌面与手机尺寸、主要流程"},
-            ]
-        )
-        st.dataframe(checks, use_container_width=True, hide_index=True)
+        st.write("完整套件覆盖规则、两阶段确认、库存事务、撤销、会话隔离和 Streamlit 页面。")
+        st.code("python -m pytest -q", language="bash")
 
     with st.expander("评测方法"):
         st.markdown(
             "- **自动化测试：** 覆盖意图路由、实体别名、规则边界、双阶段确认、事务原子性、撤销和会话隔离。\n"
-            "- **合成案例对比：** 20 个 synthetic/sample 案例分别运行两种 Prompt，观察结构解析、规则通过、"
-            "幻觉食材、重试、澄清和可执行性；不等同于真实用户 A/B 测试。\n"
+            "- **工作流回归：** 使用固定样例实际执行确认、超额拦截、方案失效和写入失败，逐步核对库存与记录。\n"
             "- **bad case 分类：** 结构不合法、食材不存在、库存不足、单位不兼容、过敏/忌口、过期、"
             "需求不清与事务失败。\n"
-            "- **体验验收：** 首次访问无需 Key；招聘者能完成生成、两次确认、更新、追踪和撤销。"
+            "- **体验验收：** 覆盖生成、两次确认、库存更新、操作记录和撤销。"
         )
 
     with st.expander("已知限制与后续迭代"):

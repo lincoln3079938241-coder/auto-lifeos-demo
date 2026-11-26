@@ -280,12 +280,15 @@ def test_technical_content_remains_under_project_page() -> None:
         assert "异常回退机制" in labels
         assert "我的饮食习惯（知识检索）" in labels
         assert "系统是怎样得出结果的（Agent Trace）" in labels
-        assert "两种推荐方式对比（Prompt A/B）" in labels
+        assert "工作流回归评测" in labels
         assert "工程测试" in labels
         assert "评测方法" in labels
         assert "已知限制与后续迭代" in labels
-        button(app, "运行两种推荐方式对比").click().run()
-        assert app.session_state["ab_results"]
-        assert len(app.session_state["ab_results"]) == 40
+        button(app, "运行四个回归场景").click().run()
+        assert not app.exception
+        results = app.session_state["workflow_results"]
+        assert len(results) == 4
+        assert all(all(row["checks"].values()) for row in results)
+        assert any(item.label == "场景通过" and item.value == "4 / 4" for item in app.metric)
     finally:
         close(app)
