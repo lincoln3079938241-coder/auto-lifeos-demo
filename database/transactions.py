@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from math import isfinite
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -15,7 +16,7 @@ class InventoryTransactionError(ValueError):
 
 
 def execute_deduction(session: Session, user_id: str, meal_plan_id: str, usages: list[dict]) -> str:
-    """Re-read every row and atomically deduct only after all rows can satisfy usage."""
+    """Validate each item's total usage before committing any deduction."""
     if not usages:
         raise InventoryTransactionError("没有可扣减的食材")
     if session.in_transaction():
@@ -23,31 +24,40 @@ def execute_deduction(session: Session, user_id: str, meal_plan_id: str, usages:
     transaction_id = str(uuid4())
     try:
         with session.begin():
-            resolved: list[tuple[PantryItem, float, dict]] = []
+            resolved: dict[str, tuple[PantryItem, float]] = {}
             for usage in usages:
-                item = session.scalar(select(PantryItem).where(PantryItem.user_id == user_id,
-                                      PantryItem.canonical_food_id == usage["canonical_item_id"],
-                                      PantryItem.active.is_(True)).with_for_update())
-                if not item:
-                    raise InventoryTransactionError(f"库存中不存在: {usage['canonical_item_id']}")
-                if item.expiration_date and item.expiration_date < date.today():
-                    raise InventoryTransactionError(f"食材已经过期: {usage['canonical_item_id']}")
+                food_id = usage["canonical_item_id"]
+                if food_id in resolved:
+                    item, previous_usage = resolved[food_id]
+                else:
+                    item = session.scalar(select(PantryItem).where(PantryItem.user_id == user_id,
+                                          PantryItem.canonical_food_id == food_id,
+                                          PantryItem.active.is_(True)).with_for_update())
+                    if not item:
+                        raise InventoryTransactionError(f"库存中不存在: {food_id}")
+                    if item.expiration_date and item.expiration_date < date.today():
+                        raise InventoryTransactionError(f"食材已经过期: {food_id}")
+                    previous_usage = 0.0
                 try:
                     change = convert_amount(float(usage["amount"]), usage["unit"], item.unit)
-                except ValueError as exc:
+                except (TypeError, ValueError) as exc:
                     raise InventoryTransactionError(str(exc)) from exc
-                if change <= 0 or item.quantity + 1e-9 < change:
-                    raise InventoryTransactionError(f"库存不足: {usage['canonical_item_id']}")
-                resolved.append((item, change, usage))
+                if not isfinite(change) or change <= 0:
+                    raise InventoryTransactionError(f"使用量必须为有限正数: {food_id}")
+                total_usage = previous_usage + change
+                if item.quantity + 1e-9 < total_usage:
+                    raise InventoryTransactionError(f"库存不足: {food_id}")
+                resolved[food_id] = (item, total_usage)
             tx = InventoryTransaction(id=transaction_id, user_id=user_id, meal_plan_id=meal_plan_id,
                                       transaction_type="deduction", status="completed")
             session.add(tx)
-            for item, change, _ in resolved:
+            for item, change in resolved.values():
                 before = item.quantity
-                item.quantity = round(before - change, 4)
+                item.quantity = max(0.0, round(before - change, 4))
                 item.version += 1
                 session.add(InventoryTransactionLine(transaction_id=transaction_id, pantry_item_id=item.id,
-                            quantity_before=before, quantity_change=-change, quantity_after=item.quantity, unit=item.unit))
+                            quantity_before=before, quantity_change=item.quantity - before,
+                            quantity_after=item.quantity, unit=item.unit))
         return transaction_id
     except Exception:
         session.rollback()
@@ -67,7 +77,11 @@ def undo_transaction(session: Session, transaction_id: str, session_id: str = "m
             item = session.get(PantryItem, line.pantry_item_id)
             if not item:
                 raise InventoryTransactionError("撤销失败：库存行不存在")
-            item.quantity = round(item.quantity - line.quantity_change, 4)
+            try:
+                restored_amount = convert_amount(-line.quantity_change, line.unit, item.unit)
+            except ValueError as exc:
+                raise InventoryTransactionError(f"撤销失败：{exc}") from exc
+            item.quantity = round(item.quantity + restored_amount, 4)
             item.version += 1
         tx.status = "reversed"
         tx.reversed_at = datetime.utcnow()

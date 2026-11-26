@@ -24,7 +24,7 @@ from database.repositories import (
 )
 from database.seed import ALIASES, DEMO_USER_ID, FOODS
 from database.session import get_session
-from database.transactions import undo_transaction
+from database.transactions import InventoryTransactionError, undo_transaction
 from rag.retriever import retrieve
 from services.experiments import PROMPTS, run_synthetic_experiment, summarize_results
 from services.inventory_editor import (
@@ -513,6 +513,8 @@ def start_page() -> None:
                         st.rerun()
                     else:
                         st.info("本次更新已经撤销，无需重复操作。")
+                except InventoryTransactionError as exc:
+                    st.warning(str(exc))
                 except Exception:
                     LOGGER.exception("Undo failed")
                     st.error("暂时无法撤销，请稍后重试。")
@@ -769,6 +771,8 @@ def records_page() -> None:
                 st.session_state.completion_undone = True
                 st.success("已撤销，本次使用的食材已经恢复。")
                 st.rerun()
+            except InventoryTransactionError as exc:
+                st.warning(str(exc))
             except Exception:
                 LOGGER.exception("Record-page undo failed")
                 st.error("暂时无法撤销，请稍后重试。")
