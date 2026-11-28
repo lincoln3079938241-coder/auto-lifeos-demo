@@ -59,7 +59,9 @@ LangGraph 负责节点编排、条件路由、重试和回退；Provider 不直�
 
 运行 `python -m pytest -q tests/test_confirmed_execution.py` 可以复现这些结果，同时验证并发确认和已有历史记录的重放。
 
-演示的「工作流回归评测」在隔离样例库中实际运行四个流程。命令行可用 `python -m services.experiments` 生成相同的 JSON 数据。 [评测轨迹](docs/workflow-evaluation.json)
+饮食记录按确认后的实际用量重算营养估算，原计划保留自己的估算。样例鸡胸肉从计划的 180 g 改为实际 90 g 时，计划估算为 365.0 kcal，实际记录为 216.5 kcal。库存撤销保留饮食记录作为历史快照。
+
+演示的「工作流回归评测」在隔离样例库中实际运行四个流程。命令行可用 `python -m services.experiments` 生成相同的 JSON 数据。测试套件会比较执行结果和已提交的轨迹。 [评测轨迹](docs/workflow-evaluation.json)
 
 ## 第一次使用
 

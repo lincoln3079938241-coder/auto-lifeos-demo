@@ -7,7 +7,7 @@ from streamlit.testing.v1 import AppTest
 
 from agent.graph import run_agent
 from agent.state import initial_state
-from database.repositories import list_inventory
+from database.repositories import get_actual_nutrition, list_inventory
 from database.seed import DEMO_USER_ID
 from database.session import get_session
 from services.units import convert_amount
@@ -205,17 +205,31 @@ def test_change_plan_returns_to_edit_without_inventory_change() -> None:
         close(app)
 
 
-def test_guided_flow_keeps_inventory_until_second_confirmation_and_can_undo() -> None:
+@pytest.mark.parametrize(("stock", "stock_unit"), [(1500, "g"), (1.5, "kg")])
+def test_guided_flow_keeps_inventory_until_second_confirmation_and_can_undo(stock: float, stock_unit: str) -> None:
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     try:
+        if stock_unit == "kg":
+            from services.inventory_editor import update_inventory_item
+
+            workspace = app.session_state["_workspace"]
+            workspace.activate()
+            with get_session() as session:
+                chicken = next(row for row in list_inventory(session, DEMO_USER_ID)
+                               if row["canonical_item_id"] == "chicken_breast")
+                update_inventory_item(
+                    session, workspace.session_id, DEMO_USER_ID, chicken["pantry_item_id"],
+                    quantity=stock, unit=stock_unit, expiration_date=chicken["expiration_date"],
+                    location=chicken["location"],
+                )
         app.text_area[0].input(QUERY).run()
         button(app, "帮我推荐").click().run()
-        assert quantities(app)["chicken_breast"] == 1500
+        assert quantities(app)["chicken_breast"] == stock
         assert any(item.label == "这个方案可以" for item in app.button)
         assert not any(item.label == "确认并更新演示库存" for item in app.button)
 
         button(app, "这个方案可以").click().run()
-        assert quantities(app)["chicken_breast"] == 1500
+        assert quantities(app)["chicken_breast"] == stock
         assert any(item.label == "确认并更新演示库存" for item in app.button)
         assert not any(item.label == "这个方案可以" for item in app.button)
         plan = app.session_state["agent_state"]["proposed_plan"]
@@ -234,6 +248,10 @@ def test_guided_flow_keeps_inventory_until_second_confirmation_and_can_undo() ->
             )
         assert any("已完成，本次演示库存已更新" in message.value for message in app.success)
         assert app.session_state["agent_state"]["transaction_id"]
+        with get_session() as session:
+            actual = get_actual_nutrition(session, DEMO_USER_ID, plan["plan_id"])
+        assert actual["calories_kcal"] != plan["calories_kcal"]
+        assert any(item.label == "热量估算" and item.value == f"{actual['calories_kcal']} kcal" for item in app.metric)
     finally:
         close(app)
 
@@ -260,6 +278,7 @@ def test_completion_undo_button_restores_inventory() -> None:
         assert quantities(app)["chicken_breast"] == 1500
         assert quantities(app)["rice"] == 2000
         assert any("已撤销，本次使用的食材已经恢复" in message.value for message in app.success)
+        assert any("原用量和估算保留" in message.value for message in app.caption)
 
         button(app, "再推荐一份").click().run()
         assert app.session_state["agent_state"] is None

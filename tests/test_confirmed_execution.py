@@ -11,12 +11,15 @@ from sqlalchemy import func, select
 from agent.graph import run_agent
 from agent.state import initial_state
 from database import transactions
-from database.models import AuditLog, DietRecord, InventoryTransaction, InventoryTransactionLine, MealPlanRecord
-from database.repositories import list_inventory, save_diet_record, save_meal_plan
+from database.models import (
+    AuditLog, CanonicalFood, DietRecord, InventoryTransaction, InventoryTransactionLine, MealPlanRecord,
+)
+from database.repositories import get_actual_nutrition, list_inventory, save_diet_record, save_meal_plan
 from database.seed import DEMO_USER_ID
 from database.session import bind_database, get_session
 from services.experiments import PUBLIC_ROOT, run_workflow_evaluation
 from services.inventory_editor import update_inventory_item
+from services.nutrition import estimate_actual_nutrition
 from session_store import SessionWorkspace
 
 
@@ -88,6 +91,56 @@ def test_confirmed_meal_replay_survives_inventory_change(workspace: SessionWorks
     assert chicken()["quantity"] == 1
 
 
+@pytest.mark.parametrize(("amount", "unit"), [(90, "g"), (0.09, "kg")])
+def test_edited_consumption_records_actual_nutrition(workspace: SessionWorkspace, amount: float, unit: str) -> None:
+    approved = first_confirmed(workspace)
+    plan = approved["proposed_plan"]
+    usages = deepcopy(approved["actual_consumption"])
+    usage = next(item for item in usages if item["canonical_item_id"] == "chicken_breast")
+    usage.update(amount=amount, unit=unit)
+
+    result = run_agent(dict(approved, actual_consumption=usages, second_confirmation=True))
+
+    assert result["transaction_id"]
+    assert chicken()["quantity"] == 1410
+    with get_session() as session:
+        stored_plan = json.loads(session.get(MealPlanRecord, plan["plan_id"]).plan_json)
+        record = session.scalar(select(DietRecord).where(DietRecord.meal_plan_id == plan["plan_id"]))
+        actual = get_actual_nutrition(session, DEMO_USER_ID, plan["plan_id"])
+    assert stored_plan["calories_kcal"] == 365.0
+    assert stored_plan["protein_g"] == 61.4
+    assert json.loads(record.consumption_json) == usages
+    assert actual["basis"] == "actual_consumption"
+    assert actual["calories_kcal"] == 216.5
+    assert actual["protein_g"] == 33.5
+    assert actual["unestimated_food_ids"] == []
+
+
+def test_liquid_estimate_uses_the_same_reference_for_liters_and_milliliters() -> None:
+    inventory = [{"canonical_item_id": "milk", "unit": "l",
+                  "calories_per_100g": 61, "protein_per_100g": 3.2,
+                  "carbs_per_100g": 4.8, "fat_per_100g": 3.3}]
+    for amount, unit in [(0.2, "l"), (200, "ml")]:
+        estimate = estimate_actual_nutrition([{"canonical_item_id": "milk", "amount": amount, "unit": unit}], inventory)
+        assert estimate["calories_kcal"] == 122.0
+        assert estimate["protein_g"] == 6.4
+
+
+def test_actual_nutrition_reports_ingredients_without_estimates(workspace: SessionWorkspace) -> None:
+    approved = first_confirmed(workspace)
+    with get_session() as session, session.begin():
+        session.get(CanonicalFood, "chicken_breast").protein_per_100g = None
+
+    result = run_agent(dict(approved, second_confirmation=True))
+
+    assert result["transaction_id"]
+    assert chicken()["quantity"] == 1320
+    with get_session() as session:
+        actual = get_actual_nutrition(session, DEMO_USER_ID, approved["proposed_plan"]["plan_id"])
+    assert actual["unestimated_food_ids"] == ["chicken_breast"]
+    assert actual["calories_kcal"] == 68.0
+
+
 def test_revised_plan_requires_fresh_confirmations(workspace: SessionWorkspace) -> None:
     approved = first_confirmed(workspace)
     set_chicken_quantity(workspace, 1)
@@ -137,6 +190,9 @@ def test_failure_after_inventory_updates_rolls_back_all_meal_writes(workspace: S
     succeeded = run_agent(deepcopy(request))
     assert succeeded["transaction_id"]
     assert chicken()["quantity"] == 1320
+    with get_session() as session:
+        actual = get_actual_nutrition(session, DEMO_USER_ID, request["proposed_plan"]["plan_id"])
+        assert actual["basis"] == "actual_consumption"
 
 
 def test_concurrent_confirmation_writes_once(workspace: SessionWorkspace) -> None:
@@ -169,6 +225,9 @@ def test_replay_of_reversed_meal_cannot_deduct_again(workspace: SessionWorkspace
     assert chicken()["quantity"] == 1320
     with get_session() as session:
         transactions.undo_transaction(session, first["transaction_id"], workspace.session_id)
+    with get_session() as session:
+        actual = get_actual_nutrition(session, DEMO_USER_ID, request["proposed_plan"]["plan_id"])
+        assert actual["calories_kcal"] == 365.0
     assert chicken()["quantity"] == 1500
     result = run_agent(deepcopy(request))
     assert result["transaction_id"] is None
@@ -180,10 +239,11 @@ def test_legacy_completed_meal_can_be_replayed(workspace: SessionWorkspace) -> N
     request = dict(first_confirmed(workspace), second_confirmation=True)
     plan = request["proposed_plan"]
     usages = request["actual_consumption"]
+    legacy = {key: plan[key] for key in ("calories_kcal", "protein_g", "carbs_g", "fat_g")}
     with get_session() as session:
         old_id = transactions.execute_deduction(session, DEMO_USER_ID, plan["plan_id"], usages)
         save_meal_plan(session, DEMO_USER_ID, QUERY, plan["plan_id"], json.dumps(plan), status="executed")
-        save_diet_record(session, DEMO_USER_ID, plan["plan_id"], usages, {})
+        save_diet_record(session, DEMO_USER_ID, plan["plan_id"], usages, legacy)
     recorded = records()
 
     result = run_agent(deepcopy(request))
@@ -191,6 +251,10 @@ def test_legacy_completed_meal_can_be_replayed(workspace: SessionWorkspace) -> N
     assert result["transaction_replayed"] is True
     assert records() == recorded
     assert chicken()["quantity"] == 1320
+    with get_session() as session:
+        assert get_actual_nutrition(session, DEMO_USER_ID, plan["plan_id"]) is None
+        record = session.scalar(select(DietRecord).where(DietRecord.meal_plan_id == plan["plan_id"]))
+        assert json.loads(record.estimated_nutrition_json) == legacy
 
 
 def test_published_scenario_trace_is_reproducible_and_isolated(workspace: SessionWorkspace) -> None:

@@ -9,7 +9,8 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from database.models import AuditLog, DietRecord, InventoryTransaction, InventoryTransactionLine, MealPlanRecord, PantryItem
-from database.repositories import save_diet_record, save_meal_plan
+from database.repositories import list_inventory, save_diet_record, save_meal_plan
+from services.nutrition import estimate_actual_nutrition
 from services.units import convert_amount
 
 
@@ -120,7 +121,7 @@ def execute_confirmed_meal(session: Session, session_id: str, user_id: str, quer
                        status="executed", commit=False)
         session.flush()
         transaction_id = _stage_deduction(session, user_id, plan_id, usages)
-        nutrition = {key: plan[key] for key in ("calories_kcal", "protein_g", "carbs_g", "fat_g")}
+        nutrition = estimate_actual_nutrition(usages, list_inventory(session, user_id))
         save_diet_record(session, user_id, plan_id, usages, nutrition, commit=False)
         session.add(AuditLog(session_id=session_id, user_id=user_id, event_type="meal_execution_committed",
                              node_name="execute_inventory_transaction",

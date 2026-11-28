@@ -16,6 +16,7 @@ if str(PUBLIC_ROOT) not in sys.path:
 from agent.graph import run_agent
 from agent.state import initial_state
 from database.repositories import (
+    get_actual_nutrition,
     latest_executable_transaction,
     list_inventory,
     list_inventory_audit,
@@ -261,8 +262,8 @@ def recommendation_card(state: dict) -> None:
         st.caption(f"适合：{plan['meal_type']} · 难度：{plan['difficulty']} · {plan['servings']} 人份")
         metrics = st.columns(3)
         metrics[0].metric("预计完成时间", f"{plan['estimated_minutes']} 分钟")
-        metrics[1].metric("预计热量", f"{plan['calories_kcal']} kcal")
-        metrics[2].metric("蛋白质", f"{plan['protein_g']} g")
+        metrics[1].metric("方案预计热量", f"{plan['calories_kcal']} kcal")
+        metrics[2].metric("方案预计蛋白质", f"{plan['protein_g']} g")
 
         st.markdown("#### 需要准备")
         ingredient_rows = [
@@ -316,7 +317,14 @@ def actual_usage_editor(state: dict) -> list[dict]:
     for ingredient in plan["ingredients"]:
         food_id = ingredient["canonical_item_id"]
         unit = ingredient["unit"]
-        default_amount = float(existing.get(food_id, {}).get("amount", ingredient["amount"]))
+        inventory_unit = ingredient["inventory_unit"]
+        inventory_amount = float(ingredient["available_amount"])
+        max_amount = convert_amount(inventory_amount, inventory_unit, unit)
+        if previous := existing.get(food_id):
+            default_amount = convert_amount(float(previous["amount"]), previous["unit"], unit)
+        else:
+            default_amount = float(ingredient["amount"])
+        min_amount = min(0.01, max_amount, default_amount)
         key = f"actual_use_{plan['plan_id']}_{food_id}"
         with st.container(border=True):
             st.markdown(f'<div class="food-title">{ingredient["display_name"]}</div>', unsafe_allow_html=True)
@@ -327,30 +335,58 @@ def actual_usage_editor(state: dict) -> list[dict]:
             )
             amount = st.number_input(
                 f"实际使用（{unit}）",
-                min_value=0.01,
-                max_value=float(ingredient["available_amount"]),
-                value=default_amount,
+                min_value=min_amount,
+                max_value=max_amount,
+                value=min(default_amount, max_amount),
                 step=1.0,
                 key=key,
             )
-            remaining = float(ingredient["available_amount"]) - convert_amount(
-                float(amount), unit, ingredient["inventory_unit"]
-            )
-            st.caption(f"使用后剩余：{round(remaining, 2)} {ingredient['inventory_unit']}")
+            used = convert_amount(float(amount), unit, inventory_unit)
+            remaining = inventory_amount - used
+            st.caption(f"使用后剩余：{round(remaining, 2)} {inventory_unit}")
         usages.append({"canonical_item_id": food_id, "amount": float(amount), "unit": unit})
         preview_rows.append(
             {
                 "食材": ingredient["display_name"],
-                "原有库存": ingredient["available_amount"],
-                "计划使用": ingredient["amount"],
-                "实际使用": float(amount),
+                "原有库存": inventory_amount,
+                "计划使用": convert_amount(float(ingredient["amount"]), unit, inventory_unit),
+                "实际使用": used,
                 "使用后剩余": round(remaining, 2),
-                "单位": ingredient["inventory_unit"],
+                "单位": inventory_unit,
             }
         )
     st.markdown("#### 确认后的变化")
     st.dataframe(pd.DataFrame(preview_rows), use_container_width=True, hide_index=True)
     return usages
+
+
+def render_actual_nutrition(state: dict) -> None:
+    plan_id = (state.get("proposed_plan") or {}).get("plan_id")
+    if not plan_id or not state.get("transaction_id"):
+        return
+    with get_session() as session:
+        nutrition = get_actual_nutrition(session, DEMO_USER_ID, plan_id)
+    st.markdown("### 按实际用量估算")
+    if nutrition is None:
+        st.caption("此记录尚未保存按实际用量计算的营养估算。")
+        return
+    missing = set(nutrition["unestimated_food_ids"])
+    used = {item["canonical_item_id"] for item in state["actual_consumption"]}
+    if used <= missing:
+        st.caption("本次使用的食材缺少样例营养数据，暂无营养估算。")
+        return
+    metrics = st.columns(4)
+    for column, name, key, unit in zip(
+        metrics,
+        ("热量估算", "蛋白质估算", "碳水估算", "脂肪估算"),
+        ("calories_kcal", "protein_g", "carbs_g", "fat_g"),
+        ("kcal", "g", "g", "g"),
+    ):
+        column.metric(name, f"{nutrition[key]} {unit}")
+    if missing:
+        st.caption(f"{len(missing)} 种食材缺少样例营养数据，估算只计入有数据的食材。")
+    else:
+        st.caption("估算基于演示营养数据。")
 
 
 def undo_latest_update() -> bool:
@@ -500,6 +536,7 @@ def start_page() -> None:
     else:
         if st.session_state.get("completion_undone"):
             st.success("已撤销，本次使用的食材已经恢复。")
+            st.caption("撤销恢复演示库存，原用量和估算保留供追溯。")
             st.dataframe(pd.DataFrame(inventory_change_rows(state)), use_container_width=True, hide_index=True)
             if st.button("再推荐一份", type="primary", use_container_width=True):
                 clear_flow(clear_query=True)
@@ -508,6 +545,7 @@ def start_page() -> None:
             st.success("已完成，本次演示库存已更新")
             st.markdown("### 本次食材变化")
             st.dataframe(pd.DataFrame(inventory_change_rows(state)), use_container_width=True, hide_index=True)
+            render_actual_nutrition(state)
             undo, restart = st.columns(2)
             if undo.button("撤销本次更新", type="primary", use_container_width=True):
                 try:
@@ -741,6 +779,7 @@ def inventory_page() -> None:
 
 def records_page() -> None:
     secondary_header("使用记录", "查看当前浏览会话更新过哪些演示食材，并在需要时撤销最近一次更新。")
+    st.caption("撤销恢复演示库存，原用量和估算保留供追溯。")
     with get_session() as session:
         transactions = list_inventory_transaction_lines(session, DEMO_USER_ID)
         latest = latest_executable_transaction(session, DEMO_USER_ID)

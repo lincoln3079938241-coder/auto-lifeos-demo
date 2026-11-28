@@ -129,6 +129,20 @@ def save_diet_record(session: Session, user_id: str, plan_id: str, consumption: 
         session.commit()
 
 
+def get_actual_nutrition(session: Session, user_id: str, plan_id: str) -> dict[str, Any] | None:
+    stored = session.scalar(
+        select(DietRecord.estimated_nutrition_json)
+        .where(DietRecord.user_id == user_id, DietRecord.meal_plan_id == plan_id)
+        .order_by(DietRecord.id.desc())
+        .limit(1)
+    )
+    if stored:
+        estimate = json.loads(stored)
+        if isinstance(estimate, dict) and estimate.get("basis") == "actual_consumption":
+            return estimate
+    return None
+
+
 def append_audit(session: Session, session_id: str, user_id: str, event_type: str, node_name: str, payload: Any) -> None:
     session.add(AuditLog(session_id=session_id, user_id=user_id, event_type=event_type, node_name=node_name,
                          payload_json=json.dumps(payload, ensure_ascii=False, default=str)))
