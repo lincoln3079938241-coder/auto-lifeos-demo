@@ -49,7 +49,7 @@ def build_graph():
     graph.add_conditional_edges("wait_first_confirmation", route_first_confirmation, {"accepted": "collect_actual_consumption", "rejected": "fallback_handler", "wait": "final_response"})
     graph.add_edge("collect_actual_consumption", "wait_second_confirmation")
     graph.add_conditional_edges("wait_second_confirmation", route_second_confirmation, {"accepted": "execute_inventory_transaction", "rejected": "fallback_handler", "wait": "final_response"})
-    graph.add_conditional_edges("execute_inventory_transaction", route_execution, {"written": "final_response", "fallback": "fallback_handler"})
+    graph.add_conditional_edges("execute_inventory_transaction", route_execution, {"complete": "final_response", "fallback": "fallback_handler"})
     graph.add_edge("fallback_handler", "final_response")
     graph.add_edge("inventory_query_response", "final_response")
     graph.add_edge("final_response", END)
@@ -64,5 +64,6 @@ def run_agent(state: AgentState) -> AgentState:
     if replay is not None:
         return replay  # type: ignore[return-value]
     return agent_graph.invoke({
-        **state, "transaction_id": None, "transaction_replayed": False, "error": None, "final_message": "",
+        **state, "transaction_id": None, "transaction_replayed": False, "execution_skipped": False,
+        "error": None, "final_message": "",
     })  # type: ignore[return-value]

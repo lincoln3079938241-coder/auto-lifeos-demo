@@ -22,5 +22,5 @@ def route_second_confirmation(state: dict) -> str:
 
 
 def route_execution(state: dict) -> str:
-    return "written" if state.get("transaction_id") else "fallback"
+    return "complete" if state.get("transaction_id") or state.get("execution_skipped") else "fallback"
 

@@ -256,6 +256,40 @@ def test_guided_flow_keeps_inventory_until_second_confirmation_and_can_undo(stoc
         close(app)
 
 
+@pytest.mark.parametrize("skip_all", [False, True])
+def test_usage_form_supports_unused_ingredients(skip_all: bool) -> None:
+    app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
+    try:
+        app.text_area[0].input(QUERY).run()
+        button(app, "帮我推荐").click().run()
+        button(app, "这个方案可以").click().run()
+        before = quantities(app)
+        plan = app.session_state["agent_state"]["proposed_plan"]
+        for index, ingredient in enumerate(plan["ingredients"]):
+            if skip_all or ingredient["canonical_item_id"] == "chicken_breast":
+                app.number_input[index].set_value(0.0)
+
+        button(app, "确认并更新演示库存").click().run()
+        state = app.session_state["agent_state"]
+        assert not app.exception
+        assert quantities(app)["chicken_breast"] == before["chicken_breast"]
+        with get_session() as session:
+            actual = get_actual_nutrition(session, DEMO_USER_ID, plan["plan_id"])
+        if skip_all:
+            assert quantities(app) == before
+            assert state["execution_skipped"] is True
+            assert state["transaction_id"] is None and actual is None
+            assert any("本餐未使用食材" in message.value for message in app.success)
+            assert not any(item.label == "撤销本次更新" for item in app.button)
+        else:
+            assert state["transaction_id"]
+            assert quantities(app)["broccoli"] == before["broccoli"] - 200
+            assert actual["calories_kcal"] == 68.0
+            assert any(item.label == "热量估算" and item.value == "68.0 kcal" for item in app.metric)
+    finally:
+        close(app)
+
+
 def test_completion_undo_button_restores_inventory() -> None:
     app = AppTest.from_file(str(APP_PATH), default_timeout=30).run()
     try:

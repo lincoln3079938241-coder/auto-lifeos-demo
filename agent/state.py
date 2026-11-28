@@ -19,10 +19,11 @@ class AgentState(TypedDict, total=False):
     first_confirmation: bool | None
     first_confirmed_plan_id: str | None
     confirmation_reset_reason: str | None
-    actual_consumption: list[dict[str, Any]]
+    actual_consumption: list[dict[str, Any]] | None
     second_confirmation: bool | None
     transaction_id: str | None
     transaction_replayed: bool
+    execution_skipped: bool
     audit_events: list[dict[str, Any]]
     retry_count: int
     current_node: str
@@ -36,7 +37,7 @@ def initial_state(session_id: str, user_id: str, raw_query: str, **updates: Any)
                         "intent": "unknown", "retrieved_context": [], "inventory_snapshot": [],
                         "eligible_inventory": [],
                         "normalized_requirements": {}, "validation_errors": [], "warnings": [],
-                        "first_confirmation": None, "actual_consumption": [], "second_confirmation": None,
+                        "first_confirmation": None, "actual_consumption": None, "second_confirmation": None,
                         "transaction_id": None, "audit_events": [], "retry_count": 0,
                         "current_node": "start", "final_message": "", "error": None}
     base.update(updates)

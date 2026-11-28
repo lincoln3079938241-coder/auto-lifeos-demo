@@ -74,6 +74,24 @@ def _usage_key(usages: list[dict]) -> list[tuple[str, str, float]]:
     return sorted((usage["canonical_item_id"], usage["unit"], float(usage["amount"])) for usage in usages)
 
 
+def _used_ingredients(plan: dict, usages: list[dict]) -> list[dict]:
+    planned_foods = {item["canonical_item_id"] for item in plan["ingredients"]}
+    used = []
+    for usage in usages:
+        food_id = usage["canonical_item_id"]
+        if food_id not in planned_foods:
+            raise InventoryTransactionError("实际用量包含未确认的食材")
+        try:
+            amount = float(usage["amount"])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise InventoryTransactionError(f"实际用量必须为有限非负数: {food_id}") from exc
+        if not isfinite(amount) or amount < 0:
+            raise InventoryTransactionError(f"实际用量必须为有限非负数: {food_id}")
+        if amount > 0:
+            used.append(usage)
+    return used
+
+
 def get_existing_execution(session: Session, user_id: str, plan: dict, usages: list[dict]) -> str | None:
     """Accept an exact replay using the execution records already in the database."""
     plan_id = plan["plan_id"]
@@ -96,14 +114,15 @@ def get_existing_execution(session: Session, user_id: str, plan: dict, usages: l
     ).limit(2)).all()
     if not saved_plan or saved_plan.user_id != user_id or len(records) != 1:
         raise InventoryTransactionError("该方案已有库存记录，但历史餐单不完整，请重新生成方案")
-    if json.loads(saved_plan.plan_json) != plan or _usage_key(json.loads(records[0].consumption_json)) != _usage_key(usages):
+    if (json.loads(saved_plan.plan_json) != plan
+            or _usage_key(json.loads(records[0].consumption_json)) != _usage_key(_used_ingredients(plan, usages))):
         raise InventoryTransactionError("该方案已使用不同的确认内容，请重新生成方案")
     return transaction.id
 
 
 def execute_confirmed_meal(session: Session, session_id: str, user_id: str, query: str,
-                           plan: dict, usages: list[dict]) -> tuple[str, bool]:
-    """Atomically commit a meal, or return the existing transaction for its exact replay."""
+                           plan: dict, usages: list[dict]) -> tuple[str | None, bool]:
+    """Commit a meal, return its prior transaction on replay, or skip an unused meal."""
     with session.begin():
         # SQLite reserves its single write lock before reading either the execution or the inventory.
         session.execute(text("BEGIN IMMEDIATE"))
@@ -114,15 +133,15 @@ def execute_confirmed_meal(session: Session, session_id: str, user_id: str, quer
         saved_plan = session.get(MealPlanRecord, plan_id)
         if saved_plan and saved_plan.user_id != user_id:
             raise InventoryTransactionError("该方案不属于当前用户")
-        planned_foods = {item["canonical_item_id"] for item in plan["ingredients"]}
-        if any(usage["canonical_item_id"] not in planned_foods for usage in usages):
-            raise InventoryTransactionError("实际用量包含未确认的食材")
+        used = _used_ingredients(plan, usages)
+        if not used:
+            return None, False
         save_meal_plan(session, user_id, query, plan_id, json.dumps(plan, ensure_ascii=False),
                        status="executed", commit=False)
         session.flush()
-        transaction_id = _stage_deduction(session, user_id, plan_id, usages)
-        nutrition = estimate_actual_nutrition(usages, list_inventory(session, user_id))
-        save_diet_record(session, user_id, plan_id, usages, nutrition, commit=False)
+        transaction_id = _stage_deduction(session, user_id, plan_id, used)
+        nutrition = estimate_actual_nutrition(used, list_inventory(session, user_id))
+        save_diet_record(session, user_id, plan_id, used, nutrition, commit=False)
         session.add(AuditLog(session_id=session_id, user_id=user_id, event_type="meal_execution_committed",
                              node_name="execute_inventory_transaction",
                              payload_json=json.dumps({"plan_id": plan_id, "transaction_id": transaction_id})))

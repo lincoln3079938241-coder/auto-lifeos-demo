@@ -23,5 +23,5 @@ def plan_revision(state: dict) -> dict:
         reason = "原方案已失效，已生成新方案，请重新确认。"
     return update_with_audit(state, "plan_revision", "根据校验错误重新生成", retry_count=state.get("retry_count", 0) + 1,
                              proposed_plan={}, first_confirmation=None, first_confirmed_plan_id=None,
-                             actual_consumption=[], second_confirmation=None, confirmation_reset_reason=reason)
+                             actual_consumption=None, second_confirmation=None, confirmation_reset_reason=reason)
 

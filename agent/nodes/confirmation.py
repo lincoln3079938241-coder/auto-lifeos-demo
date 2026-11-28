@@ -11,7 +11,7 @@ def wait_first_confirmation(state: dict) -> dict:
         if confirmed_plan_id is not None or state.get("second_confirmation") is not None:
             reason = "确认信息与当前方案不匹配，请重新确认。"
             return update_with_audit(state, "wait_first_confirmation", reason, first_confirmation=None,
-                                     first_confirmed_plan_id=None, actual_consumption=[],
+                                     first_confirmed_plan_id=None, actual_consumption=None,
                                      second_confirmation=None, confirmation_reset_reason=reason)
         return update_with_audit(state, "wait_first_confirmation", "用户接受方案",
                                  first_confirmed_plan_id=plan_id, confirmation_reset_reason=None)
@@ -20,9 +20,12 @@ def wait_first_confirmation(state: dict) -> dict:
 
 
 def collect_actual_consumption(state: dict) -> dict:
-    actual = state.get("actual_consumption") or [
-        {"canonical_item_id": item["canonical_item_id"], "amount": item["amount"], "unit": item["unit"]}
-        for item in state["proposed_plan"]["ingredients"]]
+    actual = state.get("actual_consumption")
+    if actual is None:
+        actual = [
+            {"canonical_item_id": item["canonical_item_id"], "amount": item["amount"], "unit": item["unit"]}
+            for item in state["proposed_plan"]["ingredients"]
+        ]
     return update_with_audit(state, "collect_actual_consumption", f"收集到 {len(actual)} 项实际食用量", actual_consumption=actual)
 
 

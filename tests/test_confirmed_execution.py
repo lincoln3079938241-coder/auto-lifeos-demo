@@ -116,6 +116,67 @@ def test_edited_consumption_records_actual_nutrition(workspace: SessionWorkspace
     assert actual["unestimated_food_ids"] == []
 
 
+def test_zero_use_is_excluded_from_stock_and_diet_even_on_replay(workspace: SessionWorkspace) -> None:
+    approved = first_confirmed(workspace)
+    usages = deepcopy(approved["actual_consumption"])
+    skipped = next(item for item in usages if item["canonical_item_id"] == "chicken_breast")
+    skipped["amount"] = 0
+    consumed = [item for item in usages if item["amount"] > 0]
+    before = chicken()
+
+    result = run_agent(dict(approved, actual_consumption=usages, second_confirmation=True))
+    assert result["transaction_id"]
+    assert chicken()["quantity"] == before["quantity"] == 1500
+    assert chicken()["version"] == before["version"]
+    assert records() == (1, 1, 1, 1, 1)
+    with get_session() as session:
+        record = session.scalar(select(DietRecord))
+        actual = get_actual_nutrition(session, DEMO_USER_ID, result["proposed_plan"]["plan_id"])
+        assert json.loads(record.consumption_json) == consumed
+        assert actual["calories_kcal"] == 68.0
+        assert actual["unestimated_food_ids"] == []
+
+    replay = run_agent(dict(approved, actual_consumption=consumed, second_confirmation=True))
+    assert replay["transaction_id"] == result["transaction_id"]
+    assert replay["transaction_replayed"] is True
+    assert records() == (1, 1, 1, 1, 1)
+    conflicting = run_agent(dict(approved, actual_consumption=[], second_confirmation=True))
+    assert conflicting["transaction_id"] is None
+    assert "不同的确认内容" in conflicting["error"]
+    assert records() == (1, 1, 1, 1, 1)
+
+
+@pytest.mark.parametrize("explicit_zeros", [False, True])
+def test_explicit_empty_meal_never_deducts_planned_quantities(workspace: SessionWorkspace,
+                                                       explicit_zeros: bool) -> None:
+    approved = first_confirmed(workspace)
+    assert approved["actual_consumption"]
+    usages = [dict(item, amount=0) for item in approved["actual_consumption"]] if explicit_zeros else []
+    before = chicken()
+
+    result = run_agent(dict(approved, actual_consumption=usages, second_confirmation=True))
+    assert result["actual_consumption"] == usages
+    assert result["execution_skipped"] is True
+    assert result["transaction_id"] is None
+    assert result["error"] is None
+    assert "本餐未使用食材" in result["final_message"]
+    assert chicken()["quantity"] == before["quantity"]
+    assert chicken()["version"] == before["version"]
+    assert records() == (0, 0, 0, 0, 0)
+
+
+@pytest.mark.parametrize("amount", [-1, float("nan"), float("inf")])
+def test_invalid_consumption_cannot_be_treated_as_unused(workspace: SessionWorkspace, amount: float) -> None:
+    approved = first_confirmed(workspace)
+    usages = [dict(item, amount=amount) for item in approved["actual_consumption"]]
+    result = run_agent(dict(approved, actual_consumption=usages, second_confirmation=True))
+    assert result["transaction_id"] is None
+    assert result["execution_skipped"] is False
+    assert "有限非负数" in result["error"]
+    assert chicken()["quantity"] == 1500
+    assert records() == (0, 0, 0, 0, 0)
+
+
 def test_liquid_estimate_uses_the_same_reference_for_liters_and_milliliters() -> None:
     inventory = [{"canonical_item_id": "milk", "unit": "l",
                   "calories_per_100g": 61, "protein_per_100g": 3.2,
@@ -148,7 +209,7 @@ def test_revised_plan_requires_fresh_confirmations(workspace: SessionWorkspace) 
     assert result["proposed_plan"]["plan_id"] != approved["proposed_plan"]["plan_id"]
     assert result["first_confirmation"] is None
     assert result["second_confirmation"] is None
-    assert result["actual_consumption"] == []
+    assert result["actual_consumption"] is None
     assert result["transaction_id"] is None
     assert result["confirmation_reset_reason"]
     assert chicken()["quantity"] == 1
@@ -199,7 +260,7 @@ def test_concurrent_confirmation_writes_once(workspace: SessionWorkspace) -> Non
     approved = first_confirmed(workspace)
     simultaneous = Barrier(2, timeout=5)
 
-    def execute() -> tuple[str, bool]:
+    def execute() -> tuple[str | None, bool]:
         bind_database(workspace.database_path)
         with get_session() as session:
             simultaneous.wait()

@@ -203,7 +203,7 @@ def flow_stage(state: dict | None) -> int:
         return 1
     if state.get("first_confirmation") is not True:
         return 2
-    if not state.get("transaction_id"):
+    if not (state.get("transaction_id") or state.get("execution_skipped")):
         return 3
     return 4
 
@@ -211,6 +211,8 @@ def flow_stage(state: dict | None) -> int:
 def flow_steps(state: dict | None) -> None:
     current = flow_stage(state)
     steps = ["说出需求", "查看推荐", "确认用量", "更新库存"]
+    if state and state.get("execution_skipped"):
+        steps[-1] = "本餐未执行"
     cards = []
     for index, label in enumerate(steps, 1):
         css = "done" if index < current or (current == 4 and index == 4) else "current" if index == current else ""
@@ -234,13 +236,15 @@ def inventory_change_rows(state: dict, usages: list[dict] | None = None) -> list
     plan = state.get("proposed_plan") or {}
     by_id = {item["canonical_item_id"]: item for item in plan.get("ingredients", [])}
     rows: list[dict] = []
-    for usage in usages or state.get("actual_consumption") or []:
+    actual = usages if usages is not None else state.get("actual_consumption")
+    for usage in actual or []:
         ingredient = by_id.get(usage["canonical_item_id"])
-        if not ingredient:
+        amount = float(usage["amount"])
+        if not ingredient or amount == 0:
             continue
         before = float(ingredient["available_amount"])
         unit = ingredient["inventory_unit"]
-        used = convert_amount(float(usage["amount"]), usage["unit"], unit)
+        used = convert_amount(amount, usage["unit"], unit)
         rows.append(
             {
                 "食材": ingredient["display_name"],
@@ -311,7 +315,8 @@ def recommendation_card(state: dict) -> None:
 
 def actual_usage_editor(state: dict) -> list[dict]:
     plan = state["proposed_plan"]
-    existing = {item["canonical_item_id"]: item for item in state.get("actual_consumption", [])}
+    actual = state.get("actual_consumption")
+    existing = {item["canonical_item_id"]: item for item in (actual or [])}
     usages: list[dict] = []
     preview_rows: list[dict] = []
     for ingredient in plan["ingredients"]:
@@ -323,8 +328,7 @@ def actual_usage_editor(state: dict) -> list[dict]:
         if previous := existing.get(food_id):
             default_amount = convert_amount(float(previous["amount"]), previous["unit"], unit)
         else:
-            default_amount = float(ingredient["amount"])
-        min_amount = min(0.01, max_amount, default_amount)
+            default_amount = float(ingredient["amount"]) if actual is None else 0.0
         key = f"actual_use_{plan['plan_id']}_{food_id}"
         with st.container(border=True):
             st.markdown(f'<div class="food-title">{ingredient["display_name"]}</div>', unsafe_allow_html=True)
@@ -335,7 +339,7 @@ def actual_usage_editor(state: dict) -> list[dict]:
             )
             amount = st.number_input(
                 f"实际使用（{unit}）",
-                min_value=min_amount,
+                min_value=0.0,
                 max_value=max_amount,
                 value=min(default_amount, max_amount),
                 step=1.0,
@@ -371,7 +375,7 @@ def render_actual_nutrition(state: dict) -> None:
         st.caption("此记录尚未保存按实际用量计算的营养估算。")
         return
     missing = set(nutrition["unestimated_food_ids"])
-    used = {item["canonical_item_id"] for item in state["actual_consumption"]}
+    used = {item["canonical_item_id"] for item in state["actual_consumption"] if float(item["amount"]) > 0}
     if used <= missing:
         st.caption("本次使用的食材缺少样例营养数据，暂无营养估算。")
         return
@@ -510,9 +514,16 @@ def start_page() -> None:
             st.session_state.flow_notice = "可以修改刚才的要求，或者选择另一个示例。演示库存没有变化。"
             st.rerun()
 
+    elif state.get("execution_skipped"):
+        st.success(state["final_message"])
+        if st.button("再推荐一份", type="primary", use_container_width=True):
+            clear_flow(clear_query=True)
+            st.rerun()
+
     elif state.get("first_confirmation") is True and not state.get("transaction_id"):
         st.header("实际用了多少食材？")
         st.write("你可以按照实际情况修改数量。只有下一步再次确认后，演示库存才会更新。")
+        st.caption("本次未使用的食材可以填 0。所有用量为 0 时，本餐库存和饮食记录保持原样。")
         if error := state.get("error"):
             st.warning(f"库存未更新。{error}")
         usages = actual_usage_editor(state)
